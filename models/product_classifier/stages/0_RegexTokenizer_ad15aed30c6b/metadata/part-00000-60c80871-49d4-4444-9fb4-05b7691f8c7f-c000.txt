@@ -1,0 +1,1 @@
+{"class":"org.apache.spark.ml.feature.RegexTokenizer","timestamp":1795863738201,"sparkVersion":"4.3.0","uid":"RegexTokenizer_ad15aed30c6b","paramMap":{"inputCol":"product_text","outputCol":"words","pattern":"\\W+"},"defaultParamMap":{"gaps":true,"minTokenLength":1,"outputCol":"RegexTokenizer_ad15aed30c6b__output","pattern":"\\s+","toLowercase":true}}
