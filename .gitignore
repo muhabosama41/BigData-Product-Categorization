@@ -35,3 +35,10 @@ derby.log
 # Hadoop generated files
 *.crc
 processed_data_test.parquet
+
+# Large dataset files (rebuild them with: python download_data.py)
+data/*.parquet
+data/*.parquet.tmp
+processed_data_test.parquet.tmp
+raw_meta/
+data/_parts/

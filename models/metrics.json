@@ -1,0 +1,6 @@
+{
+  "accuracy": 0.9008151458419209,
+  "train_rows": 4418651,
+  "validation_rows": 1101398,
+  "sample_fraction": 1.0
+}
