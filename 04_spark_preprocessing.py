@@ -5,8 +5,9 @@ os.environ["PYSPARK_PYTHON"] = sys.executable
 os.environ["PYSPARK_DRIVER_PYTHON"] = sys.executable
 
 from pyspark.sql import SparkSession
+from pyspark import StorageLevel
 from pyspark.sql.functions import (
-    col, from_json, regexp_extract, trim
+    col, count, from_json, regexp_extract, trim, when
 )
 from pyspark.sql.types import StructType, StructField, StringType
 
@@ -14,6 +15,8 @@ from pyspark.sql.types import StructType, StructField, StringType
 spark = SparkSession.builder \
     .appName("ProductCategorization_Preprocessing") \
     .master("local[*]") \
+    .config("spark.driver.memory", "8g") \
+    .config("spark.sql.shuffle.partitions", "32") \
     .getOrCreate()
 
 spark.sparkContext.setLogLevel("ERROR")
@@ -21,8 +24,8 @@ print(
     "Hadoop Version:",
     spark.sparkContext._jvm.org.apache.hadoop.util.VersionInfo.getVersion()
 )
-# Load data
-df = spark.read.parquet("data/train.parquet")
+# Load data (train + validation together: the dashboard and EDA describe the WHOLE dataset)
+df = spark.read.parquet("data/train.parquet", "data/validation.parquet")
 
 
 # Define JSON schema
@@ -88,32 +91,53 @@ clean_df.printSchema()
 print("Sample Cleaned Records:")
 clean_df.show(5, truncate=False)
 
-print("Total Records:", clean_df.count())
+# Keep the cleaned data on disk/memory so the next steps do not re-parse the JSON each time
+clean_df = clean_df.persist(StorageLevel.MEMORY_AND_DISK)
 
-# Check missing values
+total_rows = clean_df.count()
+print("Total Records:", total_rows)
+
+# Check missing values (one pass over the data instead of one pass per column)
 print("Missing Values:")
+missing_row = clean_df.agg(*[
+    count(when(col(c).isNull() | (trim(col(c)) == ""), 1)).alias(c)
+    for c in clean_df.columns
+]).first()
 for column in clean_df.columns:
-    missing = clean_df.filter(
-        col(column).isNull() | (trim(col(column)) == "")
-    ).count()
-
-    print(column, ":", missing)
+    print(column, ":", missing_row[column])
 
 # Save processed data
-# Save processed data using Pandas and PyArrow
-import os
-import os
+# With millions of rows, clean_df.toPandas() would pull everything into driver
+# memory and crash. Instead we stream the rows in batches into ONE parquet file
+# with PyArrow (this also avoids Spark's Hadoop writer, which is fragile on Windows).
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 output_path = os.path.abspath("processed_data_test.parquet")
-processed_pdf = clean_df.toPandas()
-processed_pdf.to_parquet(
-    output_path,
-    index=False,
-    engine="pyarrow"
-)
+tmp_path = output_path + ".tmp"
+columns = clean_df.columns
+schema = pa.schema([(c, pa.string()) for c in columns])
+BATCH_SIZE = 200_000
+
+written = 0
+batch = {c: [] for c in columns}
+with pq.ParquetWriter(tmp_path, schema) as writer:
+    for row in clean_df.toLocalIterator(prefetchPartitions=True):
+        for c in columns:
+            batch[c].append(row[c])
+        if len(batch[columns[0]]) >= BATCH_SIZE:
+            writer.write_table(pa.table(batch, schema=schema))
+            written += len(batch[columns[0]])
+            batch = {c: [] for c in columns}
+            print(f"  written {written:,} / {total_rows:,}", flush=True)
+    if batch[columns[0]]:
+        writer.write_table(pa.table(batch, schema=schema))
+        written += len(batch[columns[0]])
+
+os.replace(tmp_path, output_path)
 
 print("Saved successfully:", output_path)
-print("Rows:", len(processed_pdf))
+print("Rows:", written)
 
 print("Preprocessing completed successfully!")
 

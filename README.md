@@ -20,17 +20,26 @@ This project uses a large product dataset to build a machine learning pipeline t
 
 ## Dataset
 
-The dataset is obtained from Hugging Face:
+The dataset is built from the **item metadata** of the Hugging Face dataset
+**`McAuley-Lab/Amazon-Reviews-2023`** (product title, store, manufacturer, brand and the
+hierarchical `categories`). It is NOT the review text.
 
-**Dataset:** `SurAyush/ProductTitle-To-Category`
+`download_data.py` streams the metadata of several Amazon categories, keeps only the fields we need,
+removes duplicates and writes:
 
-It contains product information and category labels.
+- `data/train.parquet` (about 80%)
+- `data/validation.parquet` (about 20%, split by a hash of the product text so identical products never appear in both)
 
-The dataset is organized into:
-- Training data
-- Validation data
+The requirement is **at least 5,000,000 records**. The script prints the final total and warns if it is lower.
+Default: 9 categories, up to 700,000 valid products from each. Raise `--cap` or add categories if you need more.
 
-The downloaded Parquet files are stored in the `data/` directory.
+```powershell
+python download_data.py
+python download_data.py --cap 900000
+python download_data.py --categories Home_and_Kitchen Automotive Electronics --cap 2000000
+```
+
+The data files are large and are ignored by git: every team member rebuilds them with `download_data.py`.
 
 ## Project Structure
 
@@ -60,9 +69,8 @@ BigData_Project/
 
 ## Model Performance
 
-The trained machine learning model achieved:
-
-**Accuracy: 98.27%**
+After training, the real accuracy is printed by `06_spark_ml.py` and saved to `models/metrics.json`
+(the dashboard reads it from there).
 
 The trained Spark model is saved in:
 
@@ -128,6 +136,12 @@ Make sure `winutils.exe` exists inside the Hadoop `bin` directory.
 
 Run the scripts from the project root directory and in the following order.
 
+### Step 0: Download and Build the Dataset
+
+```powershell
+python download_data.py
+```
+
 ### Step 1: Understand the Dataset
 
 ```powershell
@@ -170,6 +184,14 @@ python 05_spark_eda.py
 
 ```powershell
 python 06_spark_ml.py
+```
+
+For a quick trial on 5% of the data first (training on millions of rows takes a long time):
+
+```powershell
+$env:TRAIN_SAMPLE = "0.05"
+python 06_spark_ml.py
+Remove-Item Env:TRAIN_SAMPLE
 ```
 
 The trained model is stored in the `models/product_classifier/` directory.

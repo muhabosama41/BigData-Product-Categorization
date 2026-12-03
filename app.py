@@ -1,8 +1,10 @@
+import json
 import os
 from pathlib import Path
 
 import pandas as pd
 import plotly.express as px
+import pyarrow.parquet as pq
 import streamlit as st
 
 # -------------------- PAGE --------------------
@@ -35,18 +37,43 @@ div[data-testid="stMetricValue"] {color:white;}
 """, unsafe_allow_html=True)
 
 # -------------------- DATA --------------------
-@st.cache_data(show_spinner="Loading product dataset...")
+# cache_resource (not cache_data): with millions of rows, cache_data would copy the
+# whole DataFrame on every rerun. The app never modifies `df`, so sharing it is safe.
+@st.cache_resource(show_spinner="Loading product dataset...")
 def load_data():
     if not DATA_PATH.exists():
         raise FileNotFoundError(f"Dataset not found: {DATA_PATH}")
-    data = pd.read_parquet(DATA_PATH)
-    for col in data.select_dtypes(include="object").columns:
+    wanted = ["product_title", "store", "brand", "L0_category", "L1_category",
+              "L2_category", "L3_category", "L4_category"]
+    available = pq.read_schema(DATA_PATH).names
+    data = pd.read_parquet(DATA_PATH, columns=[c for c in wanted if c in available])
+    # Repeated labels (categories, brands, stores) as 'category' dtype use far less RAM
+    for col in data.columns:
         data[col] = data[col].fillna("Unknown").astype(str)
+        if col != "product_title":
+            data[col] = data[col].astype("category")
     required = {"product_title", "brand", "L0_category"}
     missing = required - set(data.columns)
     if missing:
         raise ValueError(f"Dataset is missing columns: {sorted(missing)}")
     return data
+
+
+def count_values(series, name, top=None):
+    """value_counts as a DataFrame, without the empty categories a 'category' dtype keeps."""
+    counts = series.value_counts()
+    counts = counts[counts > 0]
+    if top:
+        counts = counts.head(top)
+    return counts.rename_axis(name).reset_index(name="Products")
+
+
+def load_metrics():
+    path = BASE_DIR / "models" / "metrics.json"
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
 
 try:
     df = load_data()
@@ -145,7 +172,7 @@ brand_search = st.sidebar.text_input("🏷️ Search brand", placeholder="Type a
 product_search = st.sidebar.text_input("🔎 Search product", placeholder="Type a product...")
 top_n = st.sidebar.slider("Top results", 5, 30, 10)
 
-filtered = df[df["L0_category"].isin(selected_categories)].copy()
+filtered = df[df["L0_category"].isin(selected_categories)]
 if brand_search:
     filtered = filtered[filtered["brand"].str.contains(brand_search, case=False, na=False, regex=False)]
 if product_search:
@@ -156,7 +183,8 @@ k1, k2, k3, k4 = st.columns(4)
 k1.metric("📦 Products (filtered)", f"{len(filtered):,}")
 k2.metric("🗂️ Main categories", f"{filtered['L0_category'].nunique():,}")
 k3.metric("🏷️ Unique brands", f"{filtered['brand'].nunique():,}")
-k4.metric("🤖 Model accuracy", "98.27%")
+_accuracy = load_metrics().get("accuracy")
+k4.metric("🤖 Model accuracy", f"{_accuracy * 100:.2f}%" if _accuracy else "Run 06_spark_ml.py")
 st.divider()
 
 # -------------------- TABS --------------------
@@ -169,12 +197,10 @@ if filtered.empty:
     st.warning("No products match the selected filters. Adjust the sidebar filters.")
 
 category_counts = (
-    filtered["L0_category"].value_counts().rename_axis("Category")
-    .reset_index(name="Products")
+    count_values(filtered["L0_category"], "Category")
 ) if not filtered.empty else pd.DataFrame(columns=["Category", "Products"])
 brand_counts = (
-    filtered["brand"].value_counts().head(top_n).rename_axis("Brand")
-    .reset_index(name="Products")
+    count_values(filtered["brand"], "Brand", top=top_n)
 ) if not filtered.empty else pd.DataFrame(columns=["Brand", "Products"])
 
 # -------------------- OVERVIEW --------------------
@@ -246,7 +272,7 @@ with tab_brands:
         st.plotly_chart(fig, use_container_width=True)
         st.dataframe(brand_counts.sort_values("Products", ascending=False),
                      use_container_width=True, hide_index=True)
-        brand_dist = filtered["brand"].value_counts().head(15).rename_axis("Brand").reset_index(name="Products")
+        brand_dist = count_values(filtered["brand"], "Brand", top=15)
         fig = px.pie(brand_dist, names="Brand", values="Products", hole=0.45,
                      title="Brand Distribution — Top 15",
                      color_discrete_sequence=px.colors.qualitative.Pastel)
@@ -266,9 +292,10 @@ with tab_explorer:
             view = filtered
         cols = [c for c in ["product_title","brand","store","L0_category","L1_category","L2_category","L3_category","L4_category"] if c in view.columns]
         st.dataframe(view[cols].head(1000), use_container_width=True, height=520, hide_index=True)
+        # A CSV of millions of rows would freeze the browser, so export at most 100,000 rows
         st.download_button(
-            "📥 Download filtered products as CSV",
-            data=view.to_csv(index=False).encode("utf-8-sig"),
+            "📥 Download filtered products as CSV (first 100,000 rows)",
+            data=view.head(100_000).to_csv(index=False).encode("utf-8-sig"),
             file_name="filtered_products.csv", mime="text/csv",
         )
 
