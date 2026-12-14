@@ -1,0 +1,5 @@
+$env:HADOOP_HOME = "$PWD\hadoop-3.5.0\hadoop-3.5.0"
+$env:PATH = "$env:HADOOP_HOME\bin;$env:PATH"
+$env:PYSPARK_PYTHON = "$PWD\.venv\Scripts\python.exe"
+$env:PYSPARK_DRIVER_PYTHON = "$PWD\.venv\Scripts\python.exe"
+python -m streamlit run app.py
